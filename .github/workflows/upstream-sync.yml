@@ -54,7 +54,9 @@ jobs:
       - name: Update the dev branch
         id: dev
         if: ${{ !cancelled() }}
-        run: git -C "$RUNNER_TEMP/upstream.git" push "git@github.com:$GITHUB_REPOSITORY.git" refs/heads/dev:refs/heads/dev
+        run: |
+          git -C "$RUNNER_TEMP/upstream.git" push --porcelain "git@github.com:$GITHUB_REPOSITORY.git" refs/heads/dev:refs/heads/dev | tee push.log
+          if ! grep -q '^=' push.log; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi
 
       - name: Copy new tags
         if: ${{ !cancelled() }}
@@ -82,16 +84,26 @@ jobs:
           git push origin HEAD:alexa
 
       - name: Keep upstream's own workflows off
+        # They exist on the dev branch, so new code there can start them.
         if: ${{ !cancelled() }}
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows" --jq '.workflows[]
-            | select(.state == "active" and (.path | startswith(".github/workflows/"))
-                and (.path | IN(".github/workflows/upstream-sync.yml", ".github/workflows/alexa-firmware.yml") | not))
-            | "\(.id) \(.path)"' |
+          mine='IN(".github/workflows/upstream-sync.yml", ".github/workflows/alexa-firmware.yml")'
+          if [[ -n $DEV_MOVED ]]; then sleep 20; fi  # give GitHub time to start them
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows" --jq ".workflows[]
+            | select(.state == \"active\" and (.path | startswith(\".github/workflows/\")) and (.path | $mine | not))
+            | \"\(.id) \(.path)\"" |
           while read -r id path; do
             echo "Turning off $path"
             gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$id/disable"
           done
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=50" --jq ".workflow_runs[]
+            | select(.status != \"completed\" and (.path | $mine | not)) | \"\(.id) \(.path)\"" |
+          while read -r id path; do
+            echo "Cancelling a run of $path"
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" || true
+          done
+        env:
+          DEV_MOVED: ${{ steps.dev.outputs.moved }}
 
       - name: Remove the deploy key
         if: ${{ always() }}
