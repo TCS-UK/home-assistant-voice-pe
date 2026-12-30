@@ -1,0 +1,28 @@
+# Upstream's Voice PE firmware plus the "Alexa" wake word.
+# scripts/prepare.py copies this file next to the firmware's YAML before each build.
+packages:
+  home-assistant-voice: !include home-assistant-voice.factory.yaml
+
+# ESPHome Builder would import upstream's YAML, without Alexa, so don't offer that.
+dashboard_import: !remove
+
+micro_wake_word:
+  models:
+    - model: alexa-model/alexa.json
+      id: alexa
+
+script:
+  # Upstream's script only sets the wake words it ships with, so add Alexa's levels to it.
+  # 0.90 is the model's default. 0.85 and 0.75 come from upstream PR #443, where they were
+  # chosen by feel. Lower numbers hear you more easily but also trigger by mistake more often.
+  - id: !extend apply_wake_word_sensitivity
+    then:
+      - lambda: |-
+          const StringRef alexa_sensitivity = id(wake_word_sensitivity).current_option();
+          if (alexa_sensitivity == "Slightly sensitive") {
+            id(alexa).set_probability_cutoff(230);  // 0.90
+          } else if (alexa_sensitivity == "Moderately sensitive") {
+            id(alexa).set_probability_cutoff(217);  // 0.85
+          } else if (alexa_sensitivity == "Very sensitive") {
+            id(alexa).set_probability_cutoff(191);  // 0.75
+          }

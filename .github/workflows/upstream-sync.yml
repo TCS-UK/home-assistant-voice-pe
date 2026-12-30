@@ -1,0 +1,98 @@
+name: Sync from upstream
+
+# The only workflow that reads the official repositories. It keeps the dev branch and the
+# release tags the same as upstream's, and copies the files the firmware needs into this fork.
+on:
+  schedule:
+    - cron: "11 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash  # stops when any part of a pipe fails
+
+concurrency:
+  group: upstream-sync
+
+jobs:
+  sync:
+    name: Sync
+    runs-on: ubuntu-latest
+    environment: upstream-sync  # holds the deploy key; only the alexa branch may use it
+    permissions:
+      contents: read
+      actions: write  # turn off workflows that arrive with upstream's code
+    env:
+      UPSTREAM: esphome/home-assistant-voice-pe
+      GH_TOKEN: ${{ github.token }}
+      GIT_SSH_COMMAND: ssh -i ~/.ssh/sync -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the deploy key
+        env:
+          SYNC_DEPLOY_KEY: ${{ secrets.SYNC_DEPLOY_KEY }}
+        run: |
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SYNC_DEPLOY_KEY" > ~/.ssh/sync
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' > ~/.ssh/known_hosts
+          git remote set-url origin "git@github.com:$GITHUB_REPOSITORY.git"
+
+      - name: Get upstream's branch, tags and releases
+        run: |
+          git init -q --bare "$RUNNER_TEMP/upstream.git"
+          git -C "$RUNNER_TEMP/upstream.git" fetch -q --no-tags "https://github.com/$UPSTREAM.git" \
+            +refs/heads/dev:refs/heads/dev '+refs/tags/*:refs/tags/*'
+          gh api "repos/$UPSTREAM/releases?per_page=50" > "$RUNNER_TEMP/releases.json"
+
+      - name: Update the dev branch
+        id: dev
+        if: ${{ !cancelled() }}
+        run: git -C "$RUNNER_TEMP/upstream.git" push "git@github.com:$GITHUB_REPOSITORY.git" refs/heads/dev:refs/heads/dev
+
+      - name: Copy new tags
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/upstream.git"
+          fork="git@github.com:$GITHUB_REPOSITORY.git"
+          git ls-remote --tags --refs "$fork" | sort -k2 > ../fork-tags
+          git for-each-ref refs/tags --format='%(objectname)%09%(refname)' | sort -k2 > ../upstream-tags
+          mapfile -t new < <(comm -13 <(cut -f2 ../fork-tags | sort) <(cut -f2 ../upstream-tags | sort))
+          echo "New tags: ${new[*]:-none}"
+          if (( ${#new[@]} )); then git push "$fork" "${new[@]}"; fi
+          while read -r tag; do
+            echo "::warning::Upstream moved $tag; this fork keeps the original"
+          done < <(join -j 2 -o 1.1,2.1,0 ../fork-tags ../upstream-tags | awk '$1 != $2 {print $3}')
+
+      - name: Copy the files the firmware needs
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/mirror.py "$RUNNER_TEMP/upstream.git" "$RUNNER_TEMP/releases.json"
+          git add upstream
+          if git diff --cached --quiet; then echo "Nothing new"; exit 0; fi
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -q -m "Update to upstream $(jq -r '"\(.stable.tag) (beta \(.beta.tag))"' upstream/channels.json)"
+          git push origin HEAD:alexa
+
+      - name: Keep upstream's own workflows off
+        if: ${{ !cancelled() }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows" --jq '.workflows[]
+            | select(.state == "active" and (.path | startswith(".github/workflows/"))
+                and (.path | IN(".github/workflows/upstream-sync.yml", ".github/workflows/alexa-firmware.yml") | not))
+            | "\(.id) \(.path)"' |
+          while read -r id path; do
+            echo "Turning off $path"
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$id/disable"
+          done
+
+      - name: Remove the deploy key
+        if: ${{ always() }}
+        run: rm -f ~/.ssh/sync

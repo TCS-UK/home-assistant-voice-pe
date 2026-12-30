@@ -1,0 +1,195 @@
+name: Alexa firmware
+
+# Builds upstream's newest stable and beta releases with the Alexa wake word added, using the
+# code and files in this fork, and publishes them where the Voice PE looks for updates.
+on:
+  schedule:
+    - cron: "23 5 * * *"  # after the sync
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Build again even if this version is already built
+        type: boolean
+        default: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash  # stops when any part of a pipe fails
+
+concurrency:
+  group: alexa-firmware
+
+env:
+  SITE: https://tcs-uk.github.io/home-assistant-voice-pe
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write  # keep the schedules on
+    outputs:
+      builds: ${{ steps.plan.outputs.builds }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find releases without a build
+        id: plan
+        env:
+          REBUILD: ${{ inputs.rebuild && '--rebuild' || '' }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > releases
+          builds=$(python3 scripts/versions.py builds $REBUILD < releases)
+          echo "$builds"
+          echo "builds=$builds" >> "$GITHUB_OUTPUT"
+      - name: Keep the schedules on
+        # GitHub turns schedules off after 60 days without activity in the repository.
+        run: |
+          for workflow in alexa-firmware.yml upstream-sync.yml; do
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/enable"
+          done
+
+  build:
+    name: Build ${{ matrix.version }}
+    needs: plan
+    if: needs.plan.outputs.builds != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # create the release
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.builds) }}
+    env:
+      TAG: ${{ matrix.tag }}
+      VERSION: ${{ matrix.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout this fork's copy of the release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: refs/tags/${{ matrix.tag }}
+          path: src
+          persist-credentials: false
+      - name: Add Alexa
+        id: prepare
+        run: |
+          python3 scripts/prepare.py src "$TAG" "$VERSION"
+          esphome=$(sed -n 's/^ *esphome-version: *//p' src/.github/workflows/build.yml | head -n 1)
+          [[ $esphome =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || { echo "::error::No ESPHome version found for $TAG"; exit 1; }
+          echo "Building with ESPHome $esphome, as upstream did"
+          echo "esphome=$esphome" >> "$GITHUB_OUTPUT"
+      - name: Build
+        id: firmware
+        uses: esphome/build-action@1ea591a88df2ba3f54cdb205620eefea29400d2e  # v8.2.0
+        with:
+          yaml-file: src/home-assistant-voice.alexa.yaml
+          version: ${{ steps.prepare.outputs.esphome }}
+          complete-manifest: true
+      - name: Check the firmware
+        env:
+          NAME: ${{ steps.firmware.outputs.name }}
+        run: python3 scripts/check.py "$NAME" out "$TAG" "$VERSION"
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ matrix.prerelease && '--prerelease' || '' }}
+        run: gh release create "$VERSION" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md $PRERELEASE
+
+  site:
+    name: Prepare the update site
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # mark a beta as stable once upstream does
+    outputs:
+      changed: ${{ steps.pick.outputs.changed }}
+      stable: ${{ steps.pick.outputs.stable }}
+      beta: ${{ steps.pick.outputs.beta }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pick the versions
+        id: pick
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > releases
+          python3 scripts/versions.py publish < releases | tee picked
+          live() { curl -fsS --max-time 20 "$SITE/$1?run=$GITHUB_RUN_ID" | jq -r .version || echo none; }
+          printf 'stable=%s\nbeta=%s\n' "$(live manifest.json)" "$(live manifest-beta.json)" > live
+          cat picked >> "$GITHUB_OUTPUT"
+          if cmp -s picked live; then echo "Already published"; else echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Lay out the site
+        if: steps.pick.outputs.changed
+        env:
+          STABLE: ${{ steps.pick.outputs.stable }}
+          BETA: ${{ steps.pick.outputs.beta }}
+        run: |
+          gh release edit "$STABLE" --prerelease=false --latest
+          mkdir site
+          for version in $(printf '%s\n' "$STABLE" "$BETA" | sort -u); do gh release download "$version" --dir "site/$version"; done
+          cp "site/$STABLE/manifest.json" site/manifest.json
+          cp "site/$BETA/manifest.json" site/manifest-beta.json
+          cat > site/index.html <<HTML
+          <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+          <title>Voice PE with Alexa</title><h1>Voice PE firmware with the Alexa wake word</h1>
+          <p>Unofficial builds, not from Nabu Casa, ESPHome or Amazon.</p>
+          <ul><li>Stable: <a href="https://github.com/$GITHUB_REPOSITORY/releases/tag/$STABLE">$STABLE</a></li>
+          <li>Beta: <a href="https://github.com/$GITHUB_REPOSITORY/releases/tag/$BETA">$BETA</a></li></ul></html>
+          HTML
+      - name: Upload the site
+        if: steps.pick.outputs.changed
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
+        with:
+          path: site
+
+  deploy:
+    name: Publish
+    needs: site
+    if: ${{ !cancelled() && needs.site.result == 'success' && needs.site.outputs.changed }}
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Publish
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
+      - name: Check the live site the way the Voice PE reads it
+        env:
+          STABLE: ${{ needs.site.outputs.stable }}
+          BETA: ${{ needs.site.outputs.beta }}
+        run: |
+          check() {
+            local manifest path
+            manifest=$(curl -fsS --max-time 20 "$SITE/$1?run=$GITHUB_RUN_ID-$SECONDS") || return 1
+            [[ $(jq -r .version <<< "$manifest") == "$2" ]] || return 1
+            path=$(jq -r '.builds[0].ota.path' <<< "$manifest")
+            curl -fsS --max-time 60 "$SITE/$path" | md5sum | grep -q "^$(jq -r '.builds[0].ota.md5' <<< "$manifest") "
+          }
+          for pair in "manifest.json $STABLE" "manifest-beta.json $BETA"; do
+            for try in {1..12}; do
+              if check $pair; then echo "ok $pair"; continue 2; fi
+              sleep 10
+            done
+            echo "::error::The live site does not serve $pair correctly"
+            exit 1
+          done
