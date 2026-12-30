@@ -1,0 +1,10 @@
+{
+  "stable": {
+    "tag": "26.12.0",
+    "notes": "### Voice replies\r\nVoice PE waits until its reply ends before listening again, so it\u2019s less likely to answer itself.\r\n\r\n### Timers\r\nUse the new **Timer ringing** switch to stop a timer alarm.\r\n\r\n### Bug fixes\r\nVolume zero is silent. The LED ring keeps its color when dimmed.\r\n\r\n### Sendspin\r\nThe latest release candidate (1.0 RC2) improves sync. Voice PE encrypts its connection to Music Assistant and prefers FLAC.\r\n\r\n### Wake words in Labs\r\nEnable **Next-generation voice** in Settings \u2192 System \u2192 Labs. Home Assistant rechecks matches to reduce false wakes.\r\n\r\nIn Settings \u2192 Apps \u2192 Voice Support \u2192 Open Web UI \u2192 Debug, turn on **Keep wake word audio** to replay clips, see scores and tag mistakes."
+  },
+  "beta": {
+    "tag": "26.12.1",
+    "notes": "### LED ring\r\nThe LED ring no longer flickers while audio plays.\r\n\r\n### Start of the audio chip\r\nVoice PE tries again when its audio chip does not answer at the start or when an update of the chip fails. It no longer updates the chip after a bad version read.\r\n\r\n### More free memory\r\nSendspin and the flash driver use about 23 KB less internal memory.\r\n\r\n### ESPHome\r\nBuilt with ESPHome 2026.12.3."
+  }
+}
