@@ -4,7 +4,7 @@ name: Alexa firmware
 # code and files in this fork, and publishes them where the Voice PE looks for updates.
 on:
   schedule:
-    - cron: "23 5 * * *"  # after the sync
+    - cron: "0 8 * * *"  # after the sync
   workflow_dispatch:
     inputs:
       rebuild:
