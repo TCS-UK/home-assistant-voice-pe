@@ -3,8 +3,11 @@ name: Alexa firmware
 # Builds upstream's newest stable and beta releases with the Alexa wake word added, using the
 # code and files in this fork, and publishes them where the Voice PE looks for updates.
 on:
+  workflow_run:  # as soon as the sync finishes
+    workflows: [Sync from upstream]
+    types: [completed]
   schedule:
-    - cron: "0 8 * * *"  # after the sync
+    - cron: "0 8 * * *"  # backup, in case the sync didn't start this
   workflow_dispatch:
     inputs:
       rebuild:
@@ -27,6 +30,7 @@ env:
 jobs:
   plan:
     name: Plan
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read

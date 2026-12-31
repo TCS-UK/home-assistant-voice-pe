@@ -9,7 +9,7 @@ ESPHome or Amazon.
 | When (UTC) | Workflow | What it does |
 |---|---|---|
 | 07:00 daily | [Sync from upstream](.github/workflows/upstream-sync.yml) | Copies upstream's `dev` branch, its tags, and the models and audio chip firmware it uses into this fork |
-| 08:00 daily | [Alexa firmware](.github/workflows/alexa-firmware.yml) | Builds any new stable or beta release from this fork, checks it, and publishes it |
+| After each sync, and 08:00 daily | [Alexa firmware](.github/workflows/alexa-firmware.yml) | Builds any new stable or beta release from this fork, checks it, and publishes it |
 
 The Voice PE looks for updates at <https://tcs-uk.github.io/home-assistant-voice-pe/>, and Home Assistant shows them as
 normal updates. With the device's **Beta firmware** switch on, it gets the newest release including betas, also with Alexa.
